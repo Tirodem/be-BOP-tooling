@@ -16,7 +16,9 @@
 #
 # Protocol summary (only handled when EXIT_CODE=exited):
 #   0        permanent shutdown requested — notify, do not restart
-#            (Restart=on-failure on the unit means systemd already won't)
+#            (Restart=on-failure on the unit means systemd already won't).
+#            Not notified when the stop was ordered through systemd
+#            (restart, upgrade, host shutdown).
 #   100      restart, same version — no symlink change, systemd restarts
 #            via RestartForceExitStatus=
 #   101      update to latest GitHub release — swap symlink, restart
@@ -192,8 +194,24 @@ handle_rollback() {
     _spawn_exit_worker "$target_tag"
 }
 
+# True when systemd itself is stopping the unit: a stop or restart job is
+# queued for it (systemctl stop/restart, an upgrade, a host shutdown). A
+# be-BOP that exits on its own has no such job. If systemctl cannot answer,
+# the answer is "no" and the exit code is handled as before.
+stop_requested_by_systemd() {
+    local jobs
+    jobs=$(systemctl list-jobs --no-legend --no-pager "bebop@${TENANT_ID}.service" 2>/dev/null) || return 1
+    grep -Eq '[[:space:]](stop|restart)[[:space:]]' <<<"$jobs"
+}
+
 case "$SD_EXIT_STATUS" in
     0)
+        # be-BOP exits 0 on SIGTERM, so a controlled restart looks exactly
+        # like a requested permanent shutdown. Only the latter is notified.
+        if stop_requested_by_systemd; then
+            log_debug "exit-handler: ${TENANT_ID}: exit 0 during a stop/restart ordered through systemd, no notification"
+            exit 0
+        fi
         log_info "exit-handler: ${TENANT_ID}: permanent shutdown requested (exit 0)"
         notify_success \
             "[be-BOP tooling] ${TENANT_ID}: permanent shutdown" \
